@@ -3,11 +3,11 @@
 // X is a NEMA 23 Stepper with it's own closed loop driver (CL57Y)
 
 // TODO: Need to add arithmetic to account for different sensitivity settings for CL57Y
-
+#include <stdio.h>
 #include "Serial.h"
 #include "AccelStepper.h"
 #include "ArduinoLog.h"
-#include <stdio.h>
+
 
 
 // #define SKIP_HOMING 
@@ -30,12 +30,12 @@
 #define PRESSURE_PIN    A0
 
 #define DESCEND_DEPTH 2400 //2400 default 
+// #define AUTOMATE
 
 enum FSM {
     HOME,
     HOME_X, 
     HOME_Z, 
-    HOME_ELEVATOR,
     PICK_DESCEND, 
     PICK_ASCEND, 
     MOVE_FORWARD, 
@@ -83,6 +83,8 @@ uint32_t current_time = micros();
 int input_commandx = 0; 
 int input_commandy = 0;
 int pressure_adc_value = 0; 
+int sum_pressure_adc_value = 0; 
+int avg_pressure_adc_value = 0; 
 
 
 long waitForNumber() {
@@ -102,8 +104,7 @@ long waitForNumber() {
       continue;
     }
     if (n < sizeof(buf) - 1) buf[n++] = c;
-        pressure_adc_value = analogRead(PRESSURE_PIN);
-        Log.traceln(pressure_adc_value);
+        
   }
 }
 
@@ -161,7 +162,7 @@ void loop() {
     // digitalWrite(NEN_PIN, MotorsOn ? LOW : HIGH); 
     digitalWrite(NEN_PIN, LOW); 
 
-
+    /*
     if (x_step_count > 1300 || x_step_count < 0) 
     {
         Log.fatalln("x_step_count out of bounds");
@@ -171,7 +172,7 @@ void loop() {
         Zstepper.stop();
         FSM_STATE = FAULT; 
     }
-
+    */
     if (OLD_FSM_STATE != FSM_STATE)
     {
         Log.verboseln("FSM_STATE: %d -> %d", OLD_FSM_STATE, FSM_STATE);
@@ -196,6 +197,7 @@ void loop() {
                 Log.traceln("Starting Input");
                 // log.fatalln("x_step_count: %d", x_step_count);
             
+                FSM_STATE = HOME_X;
                 input_commandx = 0; 
                 input_commandy = 0; 
                 input_commandx = waitForNumber();
@@ -220,6 +222,17 @@ void loop() {
                         input_commandx = 0; 
                         input_commandy = 0; 
                         break;
+                    case 9: 
+                        while(1)
+                        {
+                            pressure_adc_value = analogRead(PRESSURE_PIN);
+                            Log.traceln("%d", pressure_adc_value);
+                        }
+                        break;
+
+                    case 5: 
+                        FSM_STATE = HOME_Z;
+                        break;
 
                     default:
                         input_commandy = waitForNumber();
@@ -228,17 +241,11 @@ void loop() {
                 }
                 
                 
-                FSM_STATE = HOME_X;
                 Log.traceln("starting homing x");
                 Log.traceln("Number X: %d", input_commandx);
                 Log.traceln("Number Y: %d", input_commandy);
 
-                Xstepper.move(-100); // 1300 max motion 
-                x_step_count += 100; 
 
-                #ifdef SKIP_HOMING
-                    FSM_STATE = PICK_DESCEND; 
-                #endif
                     // Ystepper.move( -64000); 
                     // y_step_count += -6400; 
 
@@ -254,30 +261,36 @@ void loop() {
 
             // FSM STATE = 2
             case HOME_Z: 
-                Log.noticeln("HOME_Z is currently skipped");
-                FSM_STATE = HOME_ELEVATOR; 
-                Log.traceln("Starting Homing Elevator");
-                break;
-
-            // FSM STATE = 3
-            case HOME_ELEVATOR: 
-                if (!digitalRead(Y_ENDSTOP)) 
+                sum_pressure_adc_value = 0; 
+                for(int i = 0; i < 10; i++)
                 {
-                    FSM_STATE = PICK_DESCEND;
-                    y_step_count = 0; 
+                    sum_pressure_adc_value += analogRead(PRESSURE_PIN);
+                }
+                avg_pressure_adc_value = sum_pressure_adc_value / 10; 
+                if (avg_pressure_adc_value < 200)
+                {
+                    FSM_STATE = HOME; // Error once we have the wiring down.
+                    Log.traceln("%d", pressure_adc_value);
+                    Log.traceln("Error");
+                }
 
-                    // Ystepper.move( -6400); 
-                    // y_step_count += -6400; 
-                }                
+                else if (avg_pressure_adc_value < 500)
+                {
+                    Zstepper.move(-1); 
+                }
+
                 else 
                 {
-                    // High number because max microstepping enabled
-                    Ystepper.move(1600); 
-                    y_step_count += 1600; 
+                    FSM_STATE = HOME; // Success, next stage
+                    Zstepper.move(100);
+                    Log.traceln("Success");
+                    break;
                 }
-                break; 
+                Log.traceln("%d", avg_pressure_adc_value);
+                break;
 
-            // FSM STATE = 4
+
+            // FSM STATE = 3
             case PICK_DESCEND: 
                 // Default position is max high
                 Zstepper.move(-1 * DESCEND_DEPTH);
@@ -285,20 +298,20 @@ void loop() {
                 FSM_STATE = PICK_ASCEND;
                 break;
 
-            // FSM STATE = 5
+            // FSM STATE = 4
             case PICK_ASCEND: 
                 Zstepper.move(DESCEND_DEPTH);
                 FSM_STATE = MOVE_FORWARD;
                 break;
 
-            // FSM STATE = 6
+            // FSM STATE = 5
             case MOVE_FORWARD: 
                 Xstepper.move(-1200); 
                 x_step_count += 1200;
                 FSM_STATE = PLACE_DESCEND;
                 break;
 
-            // FSM STATE = 7
+            // FSM STATE = 6
             case PLACE_DESCEND: 
                 // Later add X movement to match belt 
                 Zstepper.move(-1 * DESCEND_DEPTH);
@@ -306,12 +319,12 @@ void loop() {
                 digitalWrite(SOLENOID_PIN, LOW); 
                 break;
 
-            // FSM STATE = 8
+            // FSM STATE = 7
             case RETURN:
                 Xstepper.move(1200); 
                 x_step_count += -1200; 
                 Zstepper.move(DESCEND_DEPTH);
-                FSM_STATE = HOME_ELEVATOR;
+                FSM_STATE = HOME;
                 break;
 
             case PAUSE: 
